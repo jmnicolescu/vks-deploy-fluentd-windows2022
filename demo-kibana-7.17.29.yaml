@@ -1,0 +1,148 @@
+# ---------------------------------------------------
+# Secret: kibana-secret
+#
+# Password used by Kibana to authenticate with Elasticsearch.
+# Must match the ELASTIC_PASSWORD value in elasticsearch-secret.
+# NOTE: Demo password — use a strong password in production.
+# ---------------------------------------------------
+apiVersion: v1
+kind: Secret
+metadata:
+  name: kibana-secret
+  namespace: elastic-kibana
+type: Opaque
+stringData:
+  ELASTICSEARCH_PASSWORD: "elastic"
+---
+# ---------------------------------------------------
+# Secret: kibana-keys
+#
+# Encryption keys required by Kibana for saved objects, reporting,
+# and session security. Using static keys prevents users from being
+# logged out when Kibana restarts.
+# NOTE: Regenerate these values for any non-demo deployment.
+# ---------------------------------------------------
+apiVersion: v1
+kind: Secret
+metadata:
+  name: kibana-keys
+  namespace: elastic-kibana
+type: Opaque
+stringData:
+  KIBANA_ENCRYPTED_SAVED_OBJECTS_KEY: "8d8f67a7a1f2de6df2b0e8a70ab1d9e0b0c8b2a1e0f2d3c4b5a6978877665544"
+  KIBANA_REPORTING_KEY:               "3f2a1c0b9e8d7c6b5a49382716151413b2c3d4e5f60718293a4b5c6d7e8f9012"
+  KIBANA_SECURITY_SESSION_KEY:        "a1b2c3d4e5f60718293a4b5c6d7e8f9012f1e0d3c4b5a6978877665544332211"
+---
+# ---------------------------------------------------
+# Deployment: kibana (v7.17.29)
+#
+# Connects to the Elasticsearch service within the same namespace.
+# Encryption keys are injected from Secrets to suppress startup
+# warnings and enable full Kibana functionality.
+# ---------------------------------------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kibana
+  namespace: elastic-kibana
+  labels:
+    app: kibana
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kibana
+  template:
+    metadata:
+      labels:
+        app: kibana
+    spec:
+      containers:
+        - name: kibana
+          image: docker.elastic.co/kibana/kibana:7.17.29
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - name: http
+              containerPort: 5601
+
+          env:
+            # Elasticsearch connection — points to the ClusterIP service
+            - name: ELASTICSEARCH_HOSTS
+              value: "http://elasticsearch:9200"
+
+            - name: ELASTICSEARCH_USERNAME
+              value: "elastic"
+
+            - name: ELASTICSEARCH_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: kibana-secret
+                  key: ELASTICSEARCH_PASSWORD
+
+            # Encryption key for saved objects (dashboards, index patterns, etc.)
+            - name: XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY
+              valueFrom:
+                secretKeyRef:
+                  name: kibana-keys
+                  key: KIBANA_ENCRYPTED_SAVED_OBJECTS_KEY
+
+            # Encryption key for PDF/PNG report generation
+            - name: XPACK_REPORTING_ENCRYPTIONKEY
+              valueFrom:
+                secretKeyRef:
+                  name: kibana-keys
+                  key: KIBANA_REPORTING_KEY
+
+            # Encryption key for user session cookies
+            - name: XPACK_SECURITY_ENCRYPTIONKEY
+              valueFrom:
+                secretKeyRef:
+                  name: kibana-keys
+                  key: KIBANA_SECURITY_SESSION_KEY
+---
+# ---------------------------------------------------
+# Service: kibana (ClusterIP)
+#
+# Internal access within the cluster.
+# ---------------------------------------------------
+apiVersion: v1
+kind: Service
+metadata:
+  name: kibana
+  namespace: elastic-kibana
+  labels:
+    app: kibana
+spec:
+  type: ClusterIP
+  selector:
+    app: kibana
+  ports:
+    - name: http
+      port: 5601
+      targetPort: 5601
+      protocol: TCP
+---
+# ---------------------------------------------------
+# Service: kibana-lb (LoadBalancer)
+#
+# External access to the Kibana UI from outside the cluster.
+#
+# Access: http://<EXTERNAL-IP>:5601
+# Default credentials: elastic / elastic
+# First-time setup: create an index pattern for "fluentd-windows-*"
+# ---------------------------------------------------
+apiVersion: v1
+kind: Service
+metadata:
+  name: kibana-lb
+  namespace: elastic-kibana
+spec:
+  type: LoadBalancer
+  selector:
+    app: kibana
+  ports:
+    - name: http
+      port: 5601
+      targetPort: 5601
+      protocol: TCP

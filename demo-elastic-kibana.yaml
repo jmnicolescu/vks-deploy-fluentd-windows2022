@@ -1,0 +1,18 @@
+# ---------------------------------------------------
+# Namespace: elastic-kibana
+#
+# Hosts the demo Elasticsearch + Kibana stack used to visualise logs
+# collected by Fluentd (see demo-elastic-7.17.29.yaml and demo-kibana-7.17.29.yaml).
+#
+# Privileged pod-security labels are required because the Elasticsearch
+# init container needs to run `sysctl -w vm.max_map_count=262144` to
+# satisfy Elasticsearch's virtual-memory requirements.
+# ---------------------------------------------------
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: elastic-kibana
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/audit: privileged
+    pod-security.kubernetes.io/warn: privileged

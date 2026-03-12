@@ -1,0 +1,149 @@
+# ---------------------------------------------------
+# Secret: elasticsearch-secret
+#
+# Holds the password for the built-in "elastic" superuser.
+# NOTE: This is a demo password. Use a strong, randomly generated
+#       password and a proper secret manager in production.
+# ---------------------------------------------------
+apiVersion: v1
+kind: Secret
+metadata:
+  name: elasticsearch-secret
+  namespace: elastic-kibana
+type: Opaque
+stringData:
+  ELASTIC_PASSWORD: "elastic"
+---
+# ---------------------------------------------------
+# Deployment: elasticsearch (single-node, v7.17.29)
+#
+# Runs a single-replica Elasticsearch node with X-Pack security enabled.
+# An init container sets vm.max_map_count on the host, which is required
+# by Elasticsearch for stable operation.
+#
+# Resource allocation: 512 MB JVM heap, 1 Gi container memory limit.
+# For production, increase heap and memory proportionally and use a
+# StatefulSet with persistent volumes.
+# ---------------------------------------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: elasticsearch
+  namespace: elastic-kibana
+  labels:
+    app: elasticsearch
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: elasticsearch
+  template:
+    metadata:
+      labels:
+        app: elasticsearch
+    spec:
+      initContainers:
+        # Elasticsearch requires vm.max_map_count >= 262144 on the host.
+        # This init container sets it before the main container starts.
+        - name: vm-max-fix
+          image: busybox
+          command: ["sh", "-c", "sysctl -w vm.max_map_count=262144"]
+          securityContext:
+            privileged: true
+
+      containers:
+        - name: elasticsearch
+          image: docker.elastic.co/elasticsearch/elasticsearch:7.17.29
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - name: http
+              containerPort: 9200
+            - name: transport
+              containerPort: 9300
+
+          env:
+            - name: node.name
+              value: "elasticsearch"
+
+            # Run as a single node without any cluster discovery
+            - name: discovery.type
+              value: "single-node"
+
+            # Enable X-Pack security and API key authentication
+            - name: xpack.security.enabled
+              value: "true"
+            - name: xpack.security.authc.api_key.enabled
+              value: "true"
+
+            # Password for the built-in "elastic" superuser (from Secret)
+            - name: ELASTIC_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: elasticsearch-secret
+                  key: ELASTIC_PASSWORD
+
+            # Memory locking is not available in most container environments
+            - name: bootstrap.memory_lock
+              value: "false"
+
+            # JVM heap — set to half of the container memory limit
+            - name: ES_JAVA_OPTS
+              value: "-Xms512m -Xmx512m"
+
+            # Allow Fluentd to create indices automatically on first write
+            - name: action.auto_create_index
+              value: "true"
+
+          resources:
+            requests:
+              cpu: 200m
+              memory: 1Gi
+            limits:
+              memory: 1Gi
+---
+# ---------------------------------------------------
+# Service: elasticsearch (ClusterIP)
+#
+# Internal access for Kibana and Fluentd within the cluster.
+# ---------------------------------------------------
+apiVersion: v1
+kind: Service
+metadata:
+  name: elasticsearch
+  namespace: elastic-kibana
+  labels:
+    app: elasticsearch
+spec:
+  type: ClusterIP
+  selector:
+    app: elasticsearch
+  ports:
+    - name: http
+      port: 9200
+      targetPort: 9200
+      protocol: TCP
+---
+# ---------------------------------------------------
+# Service: elasticsearch-lb (LoadBalancer)
+#
+# External access for querying Elasticsearch directly from outside
+# the cluster (e.g. curl, Postman, or browser-based tools).
+#
+# Access: http://<EXTERNAL-IP>:9200
+# Default credentials: elastic / elastic
+# ---------------------------------------------------
+apiVersion: v1
+kind: Service
+metadata:
+  name: elasticsearch-lb
+  namespace: elastic-kibana
+spec:
+  type: LoadBalancer
+  selector:
+    app: elasticsearch
+  ports:
+    - name: http
+      port: 9200
+      targetPort: 9200
+      protocol: TCP

@@ -1,0 +1,43 @@
+# ---------------------------------------------------
+# Pod: counter-windows
+#
+# Demo workload that runs on a Windows node and writes a numbered,
+# timestamped message to stdout every 5 seconds.
+#
+# Purpose: generate a steady stream of log entries so that the
+# Fluentd output plugin can be verified end-to-end.
+#
+# Expected log format:
+#   <counter>: WINDOWS TESTMSG <ISO-8601 timestamp>
+#   e.g.  42: WINDOWS TESTMSG 2024-01-15T10:23:45.1234567+00:00
+# ---------------------------------------------------
+apiVersion: v1
+kind: Pod
+metadata:
+  name: counter-windows
+  namespace: default
+spec:
+  nodeSelector:
+    kubernetes.io/os: windows
+
+  tolerations:
+    # Custom Windows node taint used in this VKS cluster
+    - key: os
+      operator: Equal
+      value: windows
+      effect: NoSchedule
+
+  containers:
+    - name: count
+      image: mcr.microsoft.com/powershell:lts-nanoserver-ltsc2022
+
+      command: ["pwsh", "-NoLogo", "-NoProfile", "-Command"]
+      args:
+        - |
+          $i = 0
+          while ($true) {
+            $ts = Get-Date -Format o
+            Write-Output "${i}: WINDOWS TESTMSG $ts"
+            $i++
+            Start-Sleep -Seconds 5
+          }

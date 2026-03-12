@@ -1,0 +1,15 @@
+# ---------------------------------------------------
+# Namespace: fluentd
+#
+# Privileged pod-security labels are required because the Fluentd DaemonSet
+# mounts host paths (C:\var\log, C:\ProgramData\Docker\containers) to read
+# container logs directly from the Windows node filesystem.
+# ---------------------------------------------------
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fluentd
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/audit: privileged
+    pod-security.kubernetes.io/warn: privileged

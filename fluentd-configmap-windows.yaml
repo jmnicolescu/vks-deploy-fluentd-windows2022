@@ -1,0 +1,252 @@
+# ---------------------------------------------------
+# ConfigMap: fluentd-config
+#
+# Contains all Fluentd pipeline configuration split across multiple .conf files.
+# The main entry point is fluent.conf, which always includes the shared log
+# collection pipeline (pods-fluentd.conf) and exactly ONE output plugin.
+#
+# Output plugin selection — uncomment exactly one @include line in fluent.conf:
+#
+#   file-fluentd.conf              Write logs to a local file on the node
+#                                  (quick sanity-check; no external dependency)
+#
+#   elastic-fluentd.conf           Send logs to Elasticsearch
+#                                  (requires demo-elastic-7.17.29.yaml or an
+#                                   existing Elasticsearch cluster)
+#
+#   operations-for-logs-fluentd.conf  Send logs to VCF Operations for Logs
+#                                     via the HTTP ingestion API
+#
+#   loginsight-fluentd.conf        Send logs to VMware Aria Operations for Logs
+#                                  via the native plugin
+#                                  *** DEPRECATED — prefer operations-for-logs-fluentd.conf ***
+# ---------------------------------------------------
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fluentd-config
+  namespace: fluentd
+
+data:
+
+  # ------------------------------------------------------------------
+  # fluent.conf — main entry point
+  #
+  # Always includes pods-fluentd.conf (shared collection + enrichment).
+  # Uncomment exactly ONE output plugin below.
+  # ------------------------------------------------------------------
+  fluent.conf: |-
+    @include pods-fluentd.conf
+
+    # --- Output plugins (uncomment exactly one) ---
+    # @include file-fluentd.conf
+    # @include elastic-fluentd.conf
+    # @include operations-for-logs-fluentd.conf
+    @include loginsight-fluentd.conf
+
+  # ------------------------------------------------------------------
+  # pods-fluentd.conf — shared log collection and enrichment pipeline
+  #
+  # Stage 1 — SOURCE: tail container log files from the host
+  # Stage 2 — FILTER: enrich records with Kubernetes metadata
+  # Stage 3 — FILTER: flatten and rename fields for downstream consumers
+  # ------------------------------------------------------------------
+  pods-fluentd.conf: |-
+
+    # Stage 1: Read container log files written by the kubelet.
+    #
+    # Note: Forward-slash paths work inside the Windows container because
+    # Ruby (and therefore Fluentd) normalises path separators on Windows.
+    # The equivalent Windows-style paths are shown commented out for reference.
+    <source>
+      @type tail
+      read_from_head true
+      tag kubernetes.*
+
+      path /var/log/containers/*.log
+      # path "C:\\var\\log\\containers\\*.log"
+
+      pos_file /var/log/fluentd/fluentd-containers.pos
+      # pos_file "C:\\var\\log\\fluentd\\fluentd-containers.pos"
+
+      # Exclude Fluentd's own log files to prevent feedback loops
+      exclude_path ["/var/log/containers/fluent*"]
+      # exclude_path ["C:\\var\\log\\containers\\fluent*"]
+
+      # Attach the source file path so the metadata filter can derive pod/namespace
+      path_key log_path
+
+      # Parse the standard kubelet log format:
+      #   <timestamp> <stream> <flags> <message>
+      #   e.g. 2024-01-15T10:23:45.123456789Z stdout F Hello World
+      <parse>
+        @type regexp
+        expression /^(?<time>[^ ]+) (?<stream>stdout|stderr) (?<logtag>[^ ]*) (?<log>.*)$/
+        time_key    time
+        time_format %Y-%m-%dT%H:%M:%S.%N%Z
+      </parse>
+    </source>
+
+    # Stage 2: Inject Kubernetes metadata (pod name, namespace, container name, labels, etc.)
+    # by calling the Kubernetes API using the pod name derived from log_path.
+    <filter **>
+      @type  kubernetes_metadata
+      @id    filter_kube_metadata
+    </filter>
+
+    # Stage 3: Flatten the nested "kubernetes" hash into top-level fields and
+    # drop internal fields that are not needed by downstream consumers.
+    <filter **>
+      @type        record_transformer
+      enable_ruby  true
+
+      <record>
+        namespace   ${record.dig("kubernetes", "namespace_name")}
+        pod         ${record.dig("kubernetes", "pod_name")}
+        container   ${record.dig("kubernetes", "container_name")}
+        node        ${record.dig("kubernetes", "host")}
+        log_type    kubernetes
+        k8s_cluster dev-cluster-05
+        message     ${record["log"]}
+      </record>
+
+      # Remove fields that have been promoted to top-level or are no longer needed
+      remove_keys log,kubernetes,stream,logtag,log_path
+    </filter>
+
+  # ------------------------------------------------------------------
+  # file-fluentd.conf — output plugin: local file
+  #
+  # Writes log records as JSON to a file on the node filesystem.
+  # Useful for verifying the pipeline end-to-end without any external
+  # dependencies.
+  #
+  # Output location inside the container (host-mounted):
+  #   /var/log/fluentd/file-test-log.<date>
+  #   C:\var\log\fluentd\file-test-log.<date>  (on the Windows host)
+  # ------------------------------------------------------------------
+  file-fluentd.conf: |-
+    <match **>
+      @type file
+
+      path /var/log/fluentd/file-test-log
+      # path "C:\\var\\log\\fluentd\\file-test-log"
+
+      append true
+
+      <format>
+        @type json
+      </format>
+
+      <buffer>
+        flush_interval 10s
+      </buffer>
+    </match>
+
+  # ------------------------------------------------------------------
+  # operations-for-logs-fluentd.conf — output plugin: VCF Operations for Logs
+  #
+  # Sends log records to VMware Aria Operations for Logs using the
+  # REST ingestion API (recommended over the native loginsight plugin).
+  #
+  # API endpoint: POST /api/v2/events
+  # Docs: https://developer.vmware.com/apis/aria-operations-for-logs/
+  # ------------------------------------------------------------------
+  operations-for-logs-fluentd.conf: |-
+    <match **>
+      @type       http
+      endpoint    http://192.168.200.40:9000/api/v2/events
+      http_method post
+      content_type application/json
+
+      # NOTE: tls_verify_mode none disables certificate validation.
+      # Use a valid certificate and remove this line in production.
+      tls_verify_mode none
+
+      # Wrap multiple records in a JSON array for the v2 bulk ingest API
+      json_array true
+
+      <format>
+        @type json
+      </format>
+
+      <inject>
+        time_key    timestamp
+        time_type   string
+        time_format %Y-%m-%dT%H:%M:%SZ
+      </inject>
+
+      <buffer>
+        flush_interval   10s
+        chunk_limit_size 256k
+      </buffer>
+    </match>
+
+  # ------------------------------------------------------------------
+  # elastic-fluentd.conf — output plugin: Elasticsearch
+  #
+  # Sends log records to Elasticsearch in Logstash index format.
+  # Index name pattern: fluentd-windows-YYYY.MM.DD
+  #
+  # Connection settings are read from environment variables defined in
+  # the DaemonSet (FLUENT_ELASTICSEARCH_HOST, PORT, USER, PASSWORD).
+  # Buffer tuning can also be overridden via environment variables.
+  # ------------------------------------------------------------------
+  elastic-fluentd.conf: |-
+    <match **>
+      @type      elasticsearch
+      @id        out_es
+      @log_level info
+
+      host     "#{ENV['FLUENT_ELASTICSEARCH_HOST']}"
+      port     "#{ENV['FLUENT_ELASTICSEARCH_PORT']}"
+      user     "#{ENV['FLUENT_ELASTICSEARCH_USER']}"
+      password "#{ENV['FLUENT_ELASTICSEARCH_PASSWORD']}"
+      scheme   http
+
+      # Use Logstash-compatible date-based index naming
+      logstash_format true
+      logstash_prefix fluentd-windows
+      type_name       fluentd
+
+      include_tag_key true
+
+      <buffer>
+        flush_thread_count "#{ENV['FLUENT_ELASTICSEARCH_BUFFER_FLUSH_THREAD_COUNT'] || '8'}"
+        flush_interval     "#{ENV['FLUENT_ELASTICSEARCH_BUFFER_FLUSH_INTERVAL']     || '5s'}"
+        chunk_limit_size   "#{ENV['FLUENT_ELASTICSEARCH_BUFFER_CHUNK_LIMIT_SIZE']   || '2M'}"
+        queue_limit_length "#{ENV['FLUENT_ELASTICSEARCH_BUFFER_QUEUE_LIMIT_LENGTH'] || '32'}"
+        retry_max_interval "#{ENV['FLUENT_ELASTICSEARCH_BUFFER_RETRY_MAX_INTERVAL'] || '30'}"
+        retry_forever      true
+      </buffer>
+    </match>
+
+  # ------------------------------------------------------------------
+  # loginsight-fluentd.conf — output plugin: VMware Aria Operations for Logs
+  #
+  # DEPRECATED: fluent-plugin-vmware-loginsight is no longer maintained.
+  # Use operations-for-logs-fluentd.conf (HTTP plugin) instead.
+  #
+  # Kept here for backwards compatibility with existing deployments.
+  # ------------------------------------------------------------------
+  loginsight-fluentd.conf: |-
+    <match **>
+      @type vmware_loginsight
+
+      host        192.168.200.40
+      port        9543
+      scheme      https
+      http_method post
+
+      # NOTE: ssl_verify false disables certificate validation.
+      # Use a valid certificate and set this to true in production.
+      ssl_verify      false
+      raise_on_error  true
+      include_tag_key true
+
+      <buffer>
+        chunk_limit_records 300
+        flush_interval      3s
+        retry_max_times     3
+      </buffer>
+    </match>

@@ -1,0 +1,134 @@
+# ---------------------------------------------------
+# DaemonSet: fluentd
+#
+# Deploys one Fluentd pod per Windows node to collect container logs and
+# forward them to the configured output plugin (see fluentd-configmap-windows.yaml).
+#
+# Image: jmnicolescu/fluentd-win2022-k8s:latest
+#   Custom Fluentd image built for Windows Server 2022 with the following plugins:
+#     - fluent-plugin-kubernetes-metadata  (k8s metadata enrichment)
+#     - fluent-plugin-elasticsearch        (Elasticsearch output)
+#     - fluent-plugin-vmware-loginsight    (VMware Aria Operations for Logs output - DEPRECATED)
+#     - fluent-plugin-http                 (generic HTTP output)
+#
+# NOTE: Pin to a specific image tag (e.g. :1.0.0) in production to avoid
+#       unintended changes from :latest updates.
+# ---------------------------------------------------
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: fluentd
+  namespace: fluentd
+  labels:
+    k8s-app: fluentd-logging
+    version: v1
+spec:
+  selector:
+    matchLabels:
+      k8s-app: fluentd-logging
+      version: v1
+  template:
+    metadata:
+      labels:
+        k8s-app: fluentd-logging
+        version: v1
+    spec:
+      serviceAccountName: fluentd
+
+      # Tolerate node taints so Fluentd can run on all Windows nodes,
+      # including any that carry control-plane or custom OS taints.
+      tolerations:
+        # Legacy master taint (older Kubernetes clusters)
+        - key: node-role.kubernetes.io/master
+          operator: Exists
+          effect: NoSchedule
+        # Current control-plane taint (Kubernetes 1.24+)
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+        # Custom Windows node taint used in this VKS cluster
+        - key: os
+          operator: Equal
+          value: windows
+          effect: NoSchedule
+
+      # Pin to Windows nodes only — Fluentd image is Windows-specific
+      nodeSelector:
+        kubernetes.io/os: windows
+
+      # Give Fluentd time to flush buffered logs before shutdown
+      terminationGracePeriodSeconds: 30
+
+      containers:
+        - name: fluentd
+          image: jmnicolescu/fluentd-win2022-k8s:latest
+          imagePullPolicy: Always
+
+          env:
+            # Elasticsearch connection settings (used by elastic-fluentd.conf).
+            # NOTE: For production, move credentials to a Secret instead of
+            #       storing them as plaintext here.
+            - name: FLUENT_ELASTICSEARCH_HOST
+              value: "192.168.231.11"
+            - name: FLUENT_ELASTICSEARCH_PORT
+              value: "9200"
+            - name: FLUENT_ELASTICSEARCH_USER
+              value: "elastic"
+            - name: FLUENT_ELASTICSEARCH_PASSWORD
+              value: "elastic"
+
+            # Injected from the node's spec so log records can carry the node name
+            - name: K8S_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+
+          resources:
+            requests:
+              cpu: 200m
+              memory: 1Gi
+            limits:
+              memory: 1Gi
+
+          volumeMounts:
+            # Fluentd configuration files (from ConfigMap)
+            - name: fluentd-config
+              mountPath: "C:\\fluent\\conf"
+
+            # Host log directory — contains C:\var\log\containers\ and C:\var\log\pods\
+            - name: varlog
+              mountPath: "C:\\var\\log"
+
+            # Position files — track read offsets so logs are not re-read after restarts
+            - name: fluentd-pos
+              mountPath: "C:\\var\\log\\fluentd"
+
+            # Docker container log directory (only relevant if the runtime is Docker;
+            # with containerd the logs are already under C:\var\log\containers\)
+            - name: varlibdockercontainers
+              mountPath: "C:\\ProgramData\\Docker\\containers"
+              readOnly: true
+
+      volumes:
+        # ConfigMap mounted as a directory; each key becomes a .conf file
+        - name: fluentd-config
+          configMap:
+            name: fluentd-config
+
+        # Host log directory (read-write so position files can be written here too)
+        - name: varlog
+          hostPath:
+            path: "C:\\var\\log"
+            type: Directory
+
+        # Position files stored on the host so they survive pod restarts
+        - name: fluentd-pos
+          hostPath:
+            path: "C:\\var\\log\\fluentd"
+            type: DirectoryOrCreate
+
+        # Docker container logs from the host (read-only)
+        - name: varlibdockercontainers
+          hostPath:
+            path: "C:\\ProgramData\\Docker\\containers"
+            type: DirectoryOrCreate

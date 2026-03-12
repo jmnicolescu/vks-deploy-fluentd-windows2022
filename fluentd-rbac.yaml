@@ -1,0 +1,45 @@
+# ---------------------------------------------------
+# ServiceAccount: fluentd
+# ---------------------------------------------------
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fluentd
+  namespace: fluentd
+---
+# ---------------------------------------------------
+# ClusterRole: fluentd
+#
+# A ClusterRole (rather than a namespaced Role) is required because the
+# fluent-plugin-kubernetes-metadata plugin looks up pod and namespace metadata
+# across ALL namespaces to enrich log records with k8s context.
+# ---------------------------------------------------
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: fluentd
+rules:
+  - apiGroups: [""]
+    resources:
+      - pods
+      - namespaces
+    verbs:
+      - get
+      - list
+      - watch
+---
+# ---------------------------------------------------
+# ClusterRoleBinding: fluentd
+# ---------------------------------------------------
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: fluentd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: fluentd
+subjects:
+  - kind: ServiceAccount
+    name: fluentd
+    namespace: fluentd
